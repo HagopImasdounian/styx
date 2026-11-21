@@ -73,6 +73,7 @@ export async function action({request, context}: ActionFunctionArgs) {
     !(await rateLimitAllow(request, 'wishlist-email', {
       limit: 3,
       windowSeconds: 600,
+      dailyCap: 100,
     }))
   ) {
     return data(

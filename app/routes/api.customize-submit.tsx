@@ -68,6 +68,7 @@ export async function action({request, context}: ActionFunctionArgs) {
     !(await rateLimitAllow(request, 'customize-submit', {
       limit: 5,
       windowSeconds: 600,
+      dailyCap: 100,
     }))
   ) {
     return data(

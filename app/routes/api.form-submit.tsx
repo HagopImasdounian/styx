@@ -96,6 +96,7 @@ export async function action({request, context}: ActionFunctionArgs) {
     !(await rateLimitAllow(request, 'form-submit', {
       limit: 5,
       windowSeconds: 600,
+      dailyCap: 300,
     }))
   ) {
     return data(
