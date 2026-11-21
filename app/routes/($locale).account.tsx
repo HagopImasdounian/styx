@@ -22,7 +22,7 @@ import {AccountAddressBook} from '~/components/AccountAddressBook';
 import {Modal} from '~/components/Modal';
 import {ProductSwimlane} from '~/components/ProductSwimlane';
 import {FeaturedCollections} from '~/components/FeaturedCollections';
-import {usePrefixPathWithLocale} from '~/lib/utils';
+import {usePrefixPathWithLocale, validateLocale} from '~/lib/utils';
 import {CACHE_NONE, routeHeaders} from '~/data/cache';
 import {CUSTOMER_DETAILS_QUERY} from '~/graphql/customer-account/CustomerDetailsQuery';
 
@@ -40,6 +40,7 @@ export const meta: MetaFunction = () => {
 };
 
 export async function loader({request, context, params}: LoaderFunctionArgs) {
+  validateLocale(params);
   // Customer accounts are optional (no SHOP_ID / customer-account env vars
   // configured), send visitors home instead of 500ing.
   if (!context.customerAccount) {
