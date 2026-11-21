@@ -91,6 +91,10 @@ SPOT_MAX_CAD = _env_float('REPRICE_SPOT_MAX_CAD', 15000)
 MAX_SPOT_CHANGE_PCT = _env_float('REPRICE_MAX_SPOT_CHANGE_PCT', 5)
 MAX_VARIANT_CHANGE_PCT = _env_float('REPRICE_MAX_CHANGE_PCT', 5)
 MAX_VARIANT_PRICE_CAD = _env_float('REPRICE_MAX_PRICE_CAD', 100000)
+# charm() rounds to the nearest $10 (…9). On a light chain (~0.9 g, ~C$150)
+# one rounding step alone is 6-7%, so a normal 1% spot move could trip a pure
+# percentage cap and turn the daily run red. Allow one rounding step on top.
+ROUNDING_SLACK_CAD = 10
 
 
 def check_spot(price, last_spot=None):
@@ -113,7 +117,7 @@ def check_rows(rows):
         old, new = float(r['old_price']), float(r['new_price'])
         if new > MAX_VARIANT_PRICE_CAD:
             bad.append((r, f'new price ${new:,.0f} above ceiling ${MAX_VARIANT_PRICE_CAD:,.0f}'))
-        elif old > 0 and abs(new - old) / old * 100 > MAX_VARIANT_CHANGE_PCT:
+        elif old > 0 and abs(new - old) > old * MAX_VARIANT_CHANGE_PCT / 100 + ROUNDING_SLACK_CAD:
             bad.append((r, f'moves {(new - old) / old * 100:+.1f}% (limit {MAX_VARIANT_CHANGE_PCT:g}%)'))
     return bad
 

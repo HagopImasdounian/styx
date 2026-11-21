@@ -66,6 +66,30 @@ class RowGuard(unittest.TestCase):
     def test_large_move_fails(self):
         self.assertEqual(len(rp.check_rows([row(1000, 1029), row(1000, 99)])), 1)
 
+    def test_one_charm_step_on_light_chains_passes(self):
+        # Review 2026-11-21: 0.9 g chains sit around C$150; one $10 charm
+        # step is ~6%, which a plain 5% cap refused on a 1% spot move.
+        self.assertEqual(rp.check_rows([row(159, 169), row(79, 89), row(199, 209)]), [])
+
+    def test_cap_still_holds_beyond_one_step(self):
+        self.assertEqual(len(rp.check_rows([row(159, 179)])), 1)    # two steps
+        self.assertEqual(len(rp.check_rows([row(1000, 1061)])), 1)  # 5% + $11
+        self.assertEqual(rp.check_rows([row(1000, 1059)]), [])       # 5% + $9
+
+    def test_normal_daily_moves_never_refused(self):
+        # Every weight 0.1-40 g in each karat bucket, spot up 1% and down 1%.
+        for d in (0.99, 1.01):
+            bad = []
+            for cat in ('10k', '14k', 'hollow'):
+                for i in range(1, 400):
+                    w = i / 10
+                    with mock.patch.object(rp, 'RATE_CAD', rp.shiny_rates_cad(5600.0)):
+                        old = rp.price_for(w, cat)
+                    with mock.patch.object(rp, 'RATE_CAD', rp.shiny_rates_cad(5600.0 * d)):
+                        new = rp.price_for(w, cat)
+                    bad += rp.check_rows([row(float(old), new)])
+            self.assertEqual(bad, [], f'spot x{d}')
+
     def test_ceiling(self):
         self.assertEqual(len(rp.check_rows([row(0, 250000)])), 1)
 
