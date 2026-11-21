@@ -44,9 +44,17 @@ export function humanizeKey(key: string): string {
     .trim();
 }
 
-// URLs, `www.` hosts and bare domains (foo.example, foo.example/path).
-const URL_LIKE_RE =
-  /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?:\/\S*)?/gi;
+// URLs, `www.` hosts, bare domains in any script (foo.example, пример.рф,
+// foo.example/path) and bare IPv4 addresses.
+const URL_LIKE_RE = new RegExp(
+  [
+    String.raw`\p{L}[\p{L}\p{N}+.-]*:\/\/\S+`,
+    String.raw`www\.\S+`,
+    String.raw`(?<![\p{L}\p{N}_-])(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?![\p{L}\p{N}_-])(?:\/\S*)?`,
+    String.raw`(?<![\p{N}.])\p{N}{1,3}(?:\.\p{N}{1,3}){3}(?![\p{N}])(?:[:/]\S*)?`,
+  ].join('|'),
+  'giu',
+);
 
 /**
  * Visitor-written text that is echoed into an email sent to a third party
@@ -54,19 +62,24 @@ const URL_LIKE_RE =
  * reads as a link or domain, collapses whitespace, and caps the length so the
  * text cannot be used to carry phishing copy from our sender domain.
  * Returns plain text; the caller must still HTML-escape it.
+ *
+ * Review 2026-11-21: NFKC first (fullwidth "ｅｖｉｌ．ｃｏｍ" becomes
+ * "evil.com"), invisible format characters (soft hyphen, zero-width, word
+ * joiner, bidi, BOM) are removed outright so they cannot split a domain, and
+ * ideographic full stops count as dots.
  */
 export function cleanVisitorText(value: unknown, max: number): string {
   if (typeof value !== 'string') return '';
-  return (
-    value
-      // eslint-disable-next-line no-control-regex
-      .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ')
-      .replace(URL_LIKE_RE, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, max)
-      .trim()
-  );
+  return value
+    .normalize('NFKC')
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/[。｡]/g, '.')
+    .replace(URL_LIKE_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+    .trim();
 }
 
 /** Escape + cap a value for an email cell. Preserves user line breaks. */

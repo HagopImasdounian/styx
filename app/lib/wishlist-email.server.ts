@@ -29,21 +29,23 @@ function sanitizeImage(image: unknown): string | null {
   }
 }
 
+function handleOf(entry: unknown): string | null {
+  const handle =
+    entry && typeof entry === 'object'
+      ? (entry as Record<string, unknown>).handle
+      : entry;
+  if (typeof handle !== 'string' || handle.length > 255) return null;
+  return HANDLE_RE.test(handle) ? handle : null;
+}
+
 /** Unique, valid handles from the request body, in order, max MAX_ITEMS. */
 export function parseHandles(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const handles: string[] = [];
   for (const entry of raw) {
+    const handle = handleOf(entry);
+    if (handle && !handles.includes(handle)) handles.push(handle);
     if (handles.length >= MAX_ITEMS) break;
-    const handle =
-      typeof entry === 'string'
-        ? entry
-        : entry && typeof entry === 'object'
-        ? (entry as Record<string, unknown>).handle
-        : null;
-    if (typeof handle !== 'string' || handle.length > 255) continue;
-    if (!HANDLE_RE.test(handle) || handles.includes(handle)) continue;
-    handles.push(handle);
   }
   return handles;
 }
