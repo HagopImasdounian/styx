@@ -4,6 +4,7 @@ import {
   DEFAULT_NOTIFY_EMAIL,
   formNotifyRecipients,
   sendResendEmail,
+  cleanVisitorText,
 } from '~/lib/form-submit.server';
 
 type FormPayload = {
@@ -34,6 +35,49 @@ const MAX_BODY_BYTES = 10 * 1024;
 const MAX_FIELD_LENGTH = 2000;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Audit S-2: only these keys are forwarded to the owner email and webhook.
+// Everything the site's forms send is listed here; anything else is dropped.
+const ALLOWED_KEYS = [
+  'formId',
+  'formName',
+  'name',
+  'email',
+  'phone',
+  'subject',
+  'message',
+  'product',
+  'sku',
+  'variant',
+  'options',
+  'listedPrice',
+  'offerAmount',
+] as const;
+const MAX_NESTED_FIELDS = 20;
+// The name is echoed to the (unverified) submitted address, keep it short.
+const MAX_GREETING_NAME = 60;
+
+/** Keep allowed keys with primitive values; flatten `fields` one level. */
+function pickAllowed(body: FormPayload): FormPayload {
+  const out: FormPayload = {};
+  for (const key of ALLOWED_KEYS) {
+    const v = body[key];
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      out[key] = typeof v === 'string' ? v.slice(0, MAX_FIELD_LENGTH) : v;
+    }
+  }
+  const fields = body.fields;
+  if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
+    const kept: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(fields).slice(0, MAX_NESTED_FIELDS)) {
+      if (!/^[A-Za-z][A-Za-z0-9_-]{0,40}$/.test(k)) continue;
+      if (typeof v === 'string') kept[k] = v.slice(0, MAX_FIELD_LENGTH);
+      else if (typeof v === 'number' || typeof v === 'boolean') kept[k] = v;
+    }
+    out.fields = kept;
+  }
+  return out;
+}
 
 /** Strip newlines and control characters (header/subject injection hygiene). */
 function sanitizeHeaderText(value: string): string {
@@ -81,9 +125,21 @@ export async function action({request, context}: ActionFunctionArgs) {
     return data({success: true});
   }
 
-  const {formId, formName, name, email} = body;
+  if (body.name != null && typeof body.name !== 'string') {
+    return data({error: 'Invalid name'}, {status: 400});
+  }
+  if (body.formName != null && typeof body.formName !== 'string') {
+    return data({error: 'Invalid request body'}, {status: 400});
+  }
+  const clean = pickAllowed(body);
+  const {formId, name} = clean;
+  const formName =
+    typeof clean.formName === 'string'
+      ? sanitizeHeaderText(clean.formName).slice(0, 60)
+      : undefined;
+  const email = typeof body.email === 'string' ? body.email.trim() : '';
 
-  if (!email || typeof email !== 'string' || !EMAIL_RE.test(email.trim())) {
+  if (!email || email.length > 254 || !EMAIL_RE.test(email)) {
     return data({error: 'A valid email address is required'}, {status: 400});
   }
 
@@ -99,7 +155,8 @@ export async function action({request, context}: ActionFunctionArgs) {
   const safeEmail = sanitizeHeaderText(email).slice(0, 254);
   const timestamp = new Date().toISOString();
   const payload: FormPayload = {
-    ...body,
+    ...clean,
+    email,
     formId,
     formName,
     timestamp,
@@ -145,7 +202,10 @@ export async function action({request, context}: ActionFunctionArgs) {
       reply_to: DEFAULT_NOTIFY_EMAIL,
       to: [email],
       subject: getConfirmationSubject(formName),
-      html: buildConfirmationEmail(formName, name),
+      html: buildConfirmationEmail(
+        formName,
+        cleanVisitorText(name, MAX_GREETING_NAME),
+      ),
     });
   }
 
