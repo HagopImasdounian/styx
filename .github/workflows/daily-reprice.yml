@@ -10,7 +10,10 @@
 #
 # Rates are recomputed every run from the live CAD gold spot with Shiny's cost
 # formula (see tools/reprice/reprice.py). --apply refuses unless the store
-# currency is CAD and the live spot was fetched.
+# currency is CAD and the live spot was fetched, and (audit S-4) when the spot
+# is out of range, jumped more than 5% since the last run, or any variant would
+# move more than REPRICE_MAX_CHANGE_PCT (default 5%). A refused run writes
+# nothing and fails red.
 name: Daily reprice
 
 on:
@@ -40,6 +43,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Guard tests (offline)
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/reprice/tests
 
       - name: Reprice
         env:

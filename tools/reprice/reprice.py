@@ -69,12 +69,82 @@ def shiny_rates_cad(spot_cad_oz: float) -> dict:
             for k, (pu, rf, add, fin) in SHINY_FORMULA.items()}
 
 
+# ── Apply guards (audit S-4, 2026-11-21) ───────────────────────────────────
+# The spot comes from one keyless feed. A wrong value (bug, outage page,
+# tampering) must never reprice the store unattended, so --apply refuses when:
+#   - the spot is outside [SPOT_MIN_CAD, SPOT_MAX_CAD],
+#   - the spot moved more than MAX_SPOT_CHANGE_PCT from the last applied run
+#     (when a previous manifest is available in OUT_DIR),
+#   - any variant would move more than MAX_VARIANT_CHANGE_PCT, or
+#   - any new price is above MAX_VARIANT_PRICE_CAD.
+# A refused run writes nothing and exits non-zero so the workflow shows red.
+# For a deliberate large move run by hand: REPRICE_MAX_CHANGE_PCT=<n> ... --apply
+def _env_float(name, default):
+    try:
+        return float(os.environ.get(name, '') or default)
+    except ValueError:
+        sys.exit(f"ERROR: {name} must be a number")
+
+
+SPOT_MIN_CAD = _env_float('REPRICE_SPOT_MIN_CAD', 2000)
+SPOT_MAX_CAD = _env_float('REPRICE_SPOT_MAX_CAD', 15000)
+MAX_SPOT_CHANGE_PCT = _env_float('REPRICE_MAX_SPOT_CHANGE_PCT', 5)
+MAX_VARIANT_CHANGE_PCT = _env_float('REPRICE_MAX_CHANGE_PCT', 5)
+MAX_VARIANT_PRICE_CAD = _env_float('REPRICE_MAX_PRICE_CAD', 100000)
+
+
+def check_spot(price, last_spot=None):
+    """-> list of problems with the spot (empty = OK)."""
+    problems = []
+    if not (SPOT_MIN_CAD <= price <= SPOT_MAX_CAD):
+        problems.append(f'spot C${price:,.2f} outside C${SPOT_MIN_CAD:,.0f}-C${SPOT_MAX_CAD:,.0f}')
+    if last_spot:
+        pct = abs(price - last_spot) / last_spot * 100
+        if pct > MAX_SPOT_CHANGE_PCT:
+            problems.append(f'spot moved {pct:.1f}% since last applied run '
+                            f'(C${last_spot:,.0f} -> C${price:,.0f}), limit {MAX_SPOT_CHANGE_PCT:g}%')
+    return problems
+
+
+def check_rows(rows):
+    """-> list of variant rows that break the per-run change cap or price ceiling."""
+    bad = []
+    for r in rows:
+        old, new = float(r['old_price']), float(r['new_price'])
+        if new > MAX_VARIANT_PRICE_CAD:
+            bad.append((r, f'new price ${new:,.0f} above ceiling ${MAX_VARIANT_PRICE_CAD:,.0f}'))
+        elif old > 0 and abs(new - old) / old * 100 > MAX_VARIANT_CHANGE_PCT:
+            bad.append((r, f'moves {(new - old) / old * 100:+.1f}% (limit {MAX_VARIANT_CHANGE_PCT:g}%)'))
+    return bad
+
+
+def last_applied_spot(out_dir, max_age_days=3):
+    """Spot from the newest reprice manifest in out_dir written in the last
+    max_age_days days, or None (older runs are not a fair daily comparison)."""
+    try:
+        names = sorted(n for n in os.listdir(out_dir)
+                       if re.fullmatch(r'reprice-manifest-\d{4}-\d{2}-\d{2}\.json', n))
+    except OSError:
+        return None
+    for name in reversed(names):
+        if (date.today() - date.fromisoformat(name[17:27])).days > max_age_days:
+            break
+        try:
+            with open(os.path.join(out_dir, name)) as f:
+                spot = json.load(f).get('spot_cad_oz')
+            if spot:
+                return float(spot)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def fetch_spot_cad():
     req = urllib.request.Request('https://api.gold-api.com/price/XAU/CAD',
                                  headers={'User-Agent': 'styx-reprice'})
     with urllib.request.urlopen(req, timeout=10) as r:
         price = float(json.loads(r.read())['price'])
-    if price < 1000:
+    if not (SPOT_MIN_CAD <= price <= SPOT_MAX_CAD):
         raise ValueError(f'implausible CAD spot {price}')
     return price
 
@@ -387,6 +457,11 @@ def main():
                  f"{shop_ccy}. Switch the store to CAD first.")
     if not DRY and SPOT_CAD is None:
         sys.exit("REFUSING --apply: live CAD spot unavailable, rates would be frozen.")
+    spot_problems = check_spot(SPOT_CAD, last_applied_spot(OUT_DIR)) if SPOT_CAD else []
+    for msg in spot_problems:
+        print(f"GUARD: {msg}")
+    if not DRY and spot_problems:
+        sys.exit("REFUSING --apply: spot failed the sanity guard (see GUARD lines).")
     print("Markup tiers: " + ", ".join(f"≤${hi:,.0f} ×{mk}" if hi != float('inf') else f">×{mk}"
                                        for hi, mk in MARKUP_TIERS))
     products = fetch_shopify()
@@ -456,9 +531,19 @@ def main():
         print(f"  … {len(exceptions) - 12} more exceptions in the manifest")
     print(f"CSV: {out_csv}")
 
+    bad = check_rows(changed)
+    if bad:
+        print(f"\nGUARD: {len(bad)} variant(s) break the per-run cap:")
+        for r, why in bad[:12]:
+            print(f"    {r['product']} {r['variant_sku']}: ${r['old_price']:,.0f} → ${r['new_price']:,} {why}")
     if DRY:
+        if bad:
+            print("\nDRY RUN — an --apply run would be REFUSED by the guard above.")
         print("\nDRY RUN — nothing written. Re-run with --apply to push prices + tags.")
         return
+    if bad:
+        sys.exit("REFUSING --apply: price changes exceed the per-run cap; nothing written. "
+                 "Review the CSV; for a deliberate move set REPRICE_MAX_CHANGE_PCT.")
 
     PRICE_MUT = '''mutation($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
       productVariantsBulkUpdate(productId: $productId, variants: $variants) {
