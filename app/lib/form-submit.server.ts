@@ -17,7 +17,7 @@ export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /** Strip newlines and control characters (header/subject injection hygiene). */
 export function sanitizeHeaderText(value: string): string {
   // eslint-disable-next-line no-control-regex
-  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim();
 }
 
 export function escapeHtml(value: string): string {
@@ -42,6 +42,31 @@ export function humanizeKey(key: string): string {
     .replace(/[-_]/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase())
     .trim();
+}
+
+// URLs, `www.` hosts and bare domains (foo.example, foo.example/path).
+const URL_LIKE_RE =
+  /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?:\/\S*)?/gi;
+
+/**
+ * Visitor-written text that is echoed into an email sent to a third party
+ * (confirmation / wishlist). Removes control characters and anything that
+ * reads as a link or domain, collapses whitespace, and caps the length so the
+ * text cannot be used to carry phishing copy from our sender domain.
+ * Returns plain text; the caller must still HTML-escape it.
+ */
+export function cleanVisitorText(value: unknown, max: number): string {
+  if (typeof value !== 'string') return '';
+  return (
+    value
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ')
+      .replace(URL_LIKE_RE, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, max)
+      .trim()
+  );
 }
 
 /** Escape + cap a value for an email cell. Preserves user line breaks. */
