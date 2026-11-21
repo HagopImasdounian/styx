@@ -46,6 +46,21 @@ describe('isLocalPath', () => {
     expect(isLocalPath('/\\evil.example')).toBe(false);
     expect(isLocalPath('collections/all')).toBe(false);
   });
+
+  // Review 2026-11-21: browsers delete tabs and newlines inside a URL, so
+  // these become "//evil.example" once the browser follows the redirect.
+  it('rejects control characters that browsers strip', () => {
+    expect(isLocalPath('/\t/evil.example')).toBe(false);
+    expect(isLocalPath('/\n/evil.example')).toBe(false);
+    expect(isLocalPath('/\r/evil.example')).toBe(false);
+    expect(isLocalPath('/\u0000/evil.example')).toBe(false);
+  });
+
+  it('keeps ordinary paths with queries and spaces', () => {
+    expect(isLocalPath('/collections/chains?sort=price&q=gold chain')).toBe(true);
+    expect(isLocalPath('/en-us/products/rope-chain#reviews')).toBe(true);
+    expect(isLocalPath('/')).toBe(true);
+  });
 });
 
 describe('missingClass', () => {

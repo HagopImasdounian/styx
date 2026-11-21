@@ -346,7 +346,10 @@ export function parseAsCurrency(value: number, locale: I18nLocale) {
  * True only for a same-origin absolute path: a single "/" not followed by
  * "/" or "\\". `//host` and `/\\host` are scheme-relative to browsers, so
  * they are rejected (audit S-7), as are full URLs and bare relative paths.
+ * Review 2026-11-21: control characters are rejected too.
+ * Browsers delete tabs and newlines from a URL, so "/<TAB>/host" would
+ * otherwise become "//host" after the redirect.
  */
 export function isLocalPath(url: string) {
-  return /^\/(?![/\\])/.test(url);
+  return /^\/(?![/\\])\P{Cc}*$/u.test(url);
 }

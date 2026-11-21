@@ -1,5 +1,7 @@
 import {redirect, type LoaderFunctionArgs} from 'react-router';
 
+import {isLocalPath} from '~/lib/utils';
+
 /**
  * Automatically applies a discount found on the url
  * If a cart exists it's updated with the discount, otherwise a cart is created with the discount already applied
@@ -23,10 +25,9 @@ export async function loader({request, context, params}: LoaderFunctionArgs) {
   let redirectParam =
     searchParams.get('redirect') || searchParams.get('return_to') || '/';
 
-  // Only allow same-origin paths: must start with a single "/" not followed
-  // by "/" or "\" (browsers normalize "\" to "/", so "/\evil.com" would
-  // otherwise become a scheme-relative external redirect).
-  if (!/^\/(?![/\\])/.test(redirectParam)) {
+  // Only allow same-origin paths (see isLocalPath: rejects "//host",
+  // "/\host" and "/<TAB>/host", which browsers turn into an off-site URL).
+  if (!isLocalPath(redirectParam)) {
     redirectParam = '/';
   }
 
