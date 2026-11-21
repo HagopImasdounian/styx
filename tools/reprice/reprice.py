@@ -213,22 +213,40 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 WC_API = 'https://shinyjewellers.com/api'
 RUN_TAG = f"repriced-{date.today():%Y-%m}"
 
-# Credentials: environment first (GitHub Action), then the repo-root .env (local).
+# Credentials: environment first (GitHub Action), then tools/reprice/.env
+# (local, gitignored). Audit S-9: the Admin token should NOT live in the
+# repo-root .env, which `shopify hydrogen dev` / `env push` load into the
+# storefront worker. The root .env is still read as a last resort, with a
+# warning, until the token is moved.
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, '..', '..'))
 DOMAIN = os.environ.get('PUBLIC_STORE_DOMAIN')
 TOKEN = os.environ.get('SHOPIFY_ADMIN_TOKEN')
-_env = os.path.join(REPO_ROOT, '.env')
-if not TOKEN and os.path.exists(_env):
-    with open(_env) as f:
+
+
+def _read_env_file(path):
+    vals = {}
+    with open(path) as f:
         for line in f:
             line = line.strip()
-            if line.startswith('PUBLIC_STORE_DOMAIN='):
-                DOMAIN = DOMAIN or line.split('=', 1)[1].strip().strip('"').strip("'")
-            elif line.startswith('SHOPIFY_ADMIN_TOKEN='):
-                TOKEN = line.split('=', 1)[1].strip().strip('"').strip("'")
+            for key in ('PUBLIC_STORE_DOMAIN', 'SHOPIFY_ADMIN_TOKEN'):
+                if line.startswith(key + '='):
+                    vals[key] = line.split('=', 1)[1].strip().strip('"').strip("'")
+    return vals
+
+
+for _env, _legacy in ((os.path.join(SCRIPT_DIR, '.env'), False),
+                      (os.path.join(REPO_ROOT, '.env'), True)):
+    if TOKEN or not os.path.exists(_env):
+        continue
+    _vals = _read_env_file(_env)
+    DOMAIN = DOMAIN or _vals.get('PUBLIC_STORE_DOMAIN')
+    TOKEN = _vals.get('SHOPIFY_ADMIN_TOKEN')
+    if TOKEN and _legacy:
+        print("WARNING: SHOPIFY_ADMIN_TOKEN read from the repo-root .env; move it to "
+              "tools/reprice/.env so the storefront never loads it.", file=sys.stderr)
 DOMAIN = DOMAIN or 'styxgold.myshopify.com'
 if not TOKEN:
-    sys.exit("ERROR: Missing SHOPIFY_ADMIN_TOKEN (env var or .env)")
+    sys.exit("ERROR: Missing SHOPIFY_ADMIN_TOKEN (env var or tools/reprice/.env)")
 # Run artefacts (CSV + manifest) go to scripts/ locally (gitignored) or REPRICE_OUT.
 OUT_DIR = os.environ.get('REPRICE_OUT') or (
     os.path.join(REPO_ROOT, 'scripts') if os.path.isdir(os.path.join(REPO_ROOT, 'scripts')) else SCRIPT_DIR)
