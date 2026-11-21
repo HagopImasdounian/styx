@@ -14,7 +14,7 @@ import {
   type StorefrontProduct,
   type WishlistEmailItem,
 } from '~/lib/wishlist-email.server';
-import {rateLimitAllow} from '~/lib/rate-limit.server';
+import {dailyCapAllow, rateLimitAllow} from '~/lib/rate-limit.server';
 
 /**
  * Sends a customer's wishlist to an email address via Resend.
@@ -73,7 +73,6 @@ export async function action({request, context}: ActionFunctionArgs) {
     !(await rateLimitAllow(request, 'wishlist-email', {
       limit: 3,
       windowSeconds: 600,
-      dailyCap: 100,
     }))
   ) {
     return data(
@@ -122,6 +121,11 @@ export async function action({request, context}: ActionFunctionArgs) {
   }
   if (items.length === 0) {
     return data({error: 'Your wishlist is empty'}, {status: 400});
+  }
+
+  // Daily ceiling for the whole endpoint, counted only for real sends.
+  if (!(await dailyCapAllow('wishlist-email', 100))) {
+    return data({error: 'Too many requests, please try again later'}, {status: 429});
   }
 
   // SECURITY: never trust a client-supplied origin, derive it from the request.

@@ -1,5 +1,5 @@
 import {type ActionFunctionArgs, data} from 'react-router';
-import {rateLimitAllow} from '~/lib/rate-limit.server';
+import {dailyCapAllow, rateLimitAllow} from '~/lib/rate-limit.server';
 import {
   DEFAULT_NOTIFY_EMAIL,
   formNotifyRecipients,
@@ -57,25 +57,38 @@ const MAX_NESTED_FIELDS = 20;
 // The name is echoed to the (unverified) submitted address, keep it short.
 const MAX_GREETING_NAME = 60;
 
+type Primitive = string | number | boolean;
+
+/** Strings capped, numbers and booleans kept, anything else dropped. */
+function primitive(v: unknown): Primitive | undefined {
+  if (typeof v === 'string') return v.slice(0, MAX_FIELD_LENGTH);
+  if (typeof v === 'number' || typeof v === 'boolean') return v;
+  return undefined;
+}
+
+function pickFields(fields: unknown): Record<string, Primitive> | undefined {
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
+    return undefined;
+  }
+  const kept: Record<string, Primitive> = {};
+  for (const [k, v] of Object.entries(fields).slice(0, MAX_NESTED_FIELDS)) {
+    const value = primitive(v);
+    if (value !== undefined && /^[A-Za-z][A-Za-z0-9_-]{0,40}$/.test(k)) {
+      kept[k] = value;
+    }
+  }
+  return kept;
+}
+
 /** Keep allowed keys with primitive values; flatten `fields` one level. */
 function pickAllowed(body: FormPayload): FormPayload {
   const out: FormPayload = {};
   for (const key of ALLOWED_KEYS) {
-    const v = body[key];
-    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-      out[key] = typeof v === 'string' ? v.slice(0, MAX_FIELD_LENGTH) : v;
-    }
+    const value = primitive(body[key]);
+    if (value !== undefined) (out as Record<string, unknown>)[key] = value;
   }
-  const fields = body.fields;
-  if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
-    const kept: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(fields).slice(0, MAX_NESTED_FIELDS)) {
-      if (!/^[A-Za-z][A-Za-z0-9_-]{0,40}$/.test(k)) continue;
-      if (typeof v === 'string') kept[k] = v.slice(0, MAX_FIELD_LENGTH);
-      else if (typeof v === 'number' || typeof v === 'boolean') kept[k] = v;
-    }
-    out.fields = kept;
-  }
+  const fields = pickFields(body.fields);
+  if (fields) out.fields = fields;
   return out;
 }
 
@@ -96,7 +109,6 @@ export async function action({request, context}: ActionFunctionArgs) {
     !(await rateLimitAllow(request, 'form-submit', {
       limit: 5,
       windowSeconds: 600,
-      dailyCap: 300,
     }))
   ) {
     return data(
@@ -169,6 +181,11 @@ export async function action({request, context}: ActionFunctionArgs) {
     notification?: string;
     confirmation?: string;
   } = {};
+
+  // Daily ceiling for the whole endpoint, counted only for real sends.
+  if (!(await dailyCapAllow('form-submit', 300))) {
+    return data({error: 'Too many requests, please try again later'}, {status: 429});
+  }
 
   // 1. Send to webhook (optional)
   if (webhookUrl) {

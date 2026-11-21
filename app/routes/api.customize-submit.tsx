@@ -1,6 +1,6 @@
 import {type ActionFunctionArgs, data} from 'react-router';
 
-import {rateLimitAllow} from '~/lib/rate-limit.server';
+import {dailyCapAllow, rateLimitAllow} from '~/lib/rate-limit.server';
 import {
   EMAIL_RE,
   SKETCH_MAX_FILES,
@@ -68,7 +68,6 @@ export async function action({request, context}: ActionFunctionArgs) {
     !(await rateLimitAllow(request, 'customize-submit', {
       limit: 5,
       windowSeconds: 600,
-      dailyCap: 100,
     }))
   ) {
     return data(
@@ -163,6 +162,11 @@ export async function action({request, context}: ActionFunctionArgs) {
     notification?: string;
     confirmation?: string;
   } = {};
+
+  // Daily ceiling for the whole endpoint, counted only for real sends.
+  if (!(await dailyCapAllow('customize-submit', 100))) {
+    return data({error: 'Too many requests, please try again later'}, {status: 429});
+  }
 
   // 1. Webhook (optional): text fields + attachment metadata, no bytes.
   if (webhookUrl) {

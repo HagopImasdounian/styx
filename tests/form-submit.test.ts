@@ -45,6 +45,22 @@ function call(body: unknown, ip = '203.0.113.7') {
   } as never) as Promise<{data: unknown; init: {status?: number} | null}>;
 }
 
+describe('/api/form-submit daily cap (review 2026-11-21)', () => {
+  it('invalid submissions do not use up the daily cap', async () => {
+    // 400 garbage posts from many IPs (more than the 300/day cap) ...
+    for (let i = 0; i < 301; i++) {
+      await call({email: 'not-an-email'}, `198.51.100.${i % 250}.${i}`);
+    }
+    // ... must not lock a real customer out.
+    const res = await call(
+      {formName: 'contact', email: 'real@example.com', name: 'Sam', message: 'hi'},
+      '203.0.113.200',
+    );
+    expect(res.init?.status ?? 200).toBe(200);
+    expect(sent.some((m) => m.to[0] === 'real@example.com')).toBe(true);
+  });
+});
+
 describe('/api/form-submit (S-2)', () => {
   it('caps and de-links the name echoed to the submitted address', async () => {
     await call({

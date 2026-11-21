@@ -8,12 +8,14 @@
  * are still counted. This is a brake, not a hard quota.
  *
  * Audit S-3 (2026-11-21):
- * - Fails CLOSED: a cache error denies the request instead of allowing it.
+ * - A cache error no longer allows everything: the in-memory counter keeps
+ *   enforcing the limit (review 2026-11-21: denying everything instead would
+ *   block every form and wishlist email site-wide during a cache outage).
  * - The client IP comes only from `oxygen-buyer-ip` (set by Oxygen, not
  *   spoofable by the caller). Outside development a request without it is
  *   denied, so callers cannot rotate X-Forwarded-For or share one bucket.
- * - Optional `dailyCap`: a per-endpoint ceiling across all IPs, so a proxy
- *   pool cannot send unlimited mail through one endpoint.
+ * - `dailyCapAllow`: a per-endpoint ceiling across all IPs, so a proxy pool
+ *   cannot send unlimited mail through one endpoint. Counted only for sends.
  */
 
 const CACHE_NAME = 'styx-rate-limit';
@@ -24,8 +26,6 @@ export type RateLimitOptions = {
   limit?: number;
   /** Window length in seconds. Each hit slides the window forward. */
   windowSeconds?: number;
-  /** Max requests per endpoint per day across all IPs (per data centre). */
-  dailyCap?: number;
 };
 
 type MemoryEntry = {count: number; expires: number};
@@ -39,7 +39,7 @@ function isDevelopment(): boolean {
 }
 
 /** Trusted client IP, or null when it cannot be determined. */
-export function clientIp(request: Request): string | null {
+function clientIp(request: Request): string | null {
   const ip = request.headers.get('oxygen-buyer-ip')?.trim();
   if (ip) return ip;
   // Local `shopify hydrogen dev` may not set the Oxygen header.
@@ -60,67 +60,117 @@ function memoryBump(key: string, count: number, ttlSeconds: number, now: number)
   memory.set(key, {count, expires: now + ttlSeconds * 1000});
 }
 
-async function hit(
+async function openCache(key: string): Promise<Cache | null> {
+  try {
+    return await caches.open(CACHE_NAME);
+  } catch (err) {
+    console.error(
+      `[rate-limit] ${key}: cache unavailable, using in-memory counts`,
+      err instanceof Error ? err.message : err,
+    );
+    return null;
+  }
+}
+
+function logCacheError(what: string, err: unknown) {
+  console.error(
+    `[rate-limit] cache ${what} failed, using in-memory counts`,
+    err instanceof Error ? err.message : err,
+  );
+}
+
+/** Stored count for `cacheKey`, or null when the cache read fails. */
+async function readCacheCount(cache: Cache, cacheKey: Request): Promise<number | null> {
+  try {
+    const cached = await cache.match(cacheKey);
+    if (!cached) return 0;
+    return parseInt((await cached.text()) || '0', 10) || 0;
+  } catch (err) {
+    logCacheError('read', err);
+    return null;
+  }
+}
+
+async function writeCacheCount(
   cache: Cache,
+  cacheKey: Request,
+  count: number,
+  ttlSeconds: number,
+) {
+  try {
+    await cache.put(
+      cacheKey,
+      new Response(String(count), {
+        headers: {'Cache-Control': `max-age=${ttlSeconds}`},
+      }),
+    );
+  } catch (err) {
+    logCacheError('write', err);
+  }
+}
+
+/**
+ * Count one hit against `key`. The in-memory count is always kept; the Cache
+ * API count is used when it works. If the cache fails (open, match or put),
+ * the in-memory count still enforces the limit on this isolate, so a cache
+ * outage neither lets everything through nor blocks every form site-wide.
+ */
+async function hit(
+  cache: Cache | null,
   key: string,
   limit: number,
   ttlSeconds: number,
 ): Promise<boolean> {
   const now = Date.now();
   const cacheKey = new Request(`https://rate-limit.invalid/${key}`);
-  const cached = await cache.match(cacheKey);
-  const cacheCount = cached ? parseInt((await cached.text()) || '0', 10) || 0 : 0;
-  const count = Math.max(cacheCount, memoryCount(key, now));
+  const cacheCount = cache ? await readCacheCount(cache, cacheKey) : null;
+  const count = Math.max(cacheCount ?? 0, memoryCount(key, now));
   if (count >= limit) return false;
   // Count in memory first (synchronous), so concurrent requests on this
   // isolate see it before the cache write completes.
   memoryBump(key, count + 1, ttlSeconds, now);
-  await cache.put(
-    cacheKey,
-    new Response(String(count + 1), {
-      headers: {'Cache-Control': `max-age=${ttlSeconds}`},
-    }),
-  );
+  if (cache && cacheCount !== null) {
+    await writeCacheCount(cache, cacheKey, count + 1, ttlSeconds);
+  }
   return true;
 }
 
 /**
- * Returns true when the request is allowed, false when the caller should
- * respond 429. `key` namespaces the counter per endpoint.
+ * Per-IP limit. Returns true when the request is allowed, false when the
+ * caller should respond 429. `key` namespaces the counter per endpoint.
+ * Call this first, before any parsing.
  */
 export async function rateLimitAllow(
   request: Request,
   key: string,
-  {limit = 5, windowSeconds = 600, dailyCap}: RateLimitOptions = {},
+  {limit = 5, windowSeconds = 600}: RateLimitOptions = {},
 ): Promise<boolean> {
   const ip = clientIp(request);
   if (!ip) {
     console.error(`[rate-limit] ${key}: no oxygen-buyer-ip, denying`);
     return false;
   }
-  const ns = encodeURIComponent(key);
-  try {
-    const cache = await caches.open(CACHE_NAME);
-    if (!(await hit(cache, `${ns}/ip/${encodeURIComponent(ip)}`, limit, windowSeconds))) {
-      return false;
-    }
-    // Fixed calendar-day (UTC) bucket so the count resets every day.
-    const day = new Date().toISOString().slice(0, 10);
-    if (
-      dailyCap != null &&
-      !(await hit(cache, `${ns}/day/${day}`, dailyCap, DAY_SECONDS))
-    ) {
-      console.error(`[rate-limit] ${key}: daily cap of ${dailyCap} reached`);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.error(
-      `[rate-limit] ${key}: cache unavailable, denying`,
-      err instanceof Error ? err.message : err,
-    );
-    return false;
-  }
+  const cache = await openCache(key);
+  return hit(
+    cache,
+    `${encodeURIComponent(key)}/ip/${encodeURIComponent(ip)}`,
+    limit,
+    windowSeconds,
+  );
+}
+
+/**
+ * Per-endpoint daily ceiling across all IPs (fixed UTC day, per data centre).
+ * Call it only right before an email is actually sent, so invalid, honeypot
+ * or rejected requests cannot use up the day's allowance and lock real
+ * customers out of the forms.
+ */
+export async function dailyCapAllow(key: string, cap: number): Promise<boolean> {
+  const day = new Date().toISOString().slice(0, 10);
+  const cache = await openCache(key);
+  const ok = await hit(cache, `${encodeURIComponent(key)}/day/${day}`, cap, DAY_SECONDS);
+  if (!ok) console.error(`[rate-limit] ${key}: daily cap of ${cap} reached`);
+  return ok;
 }
 
 /** Test hook: clear the in-memory counters. */

@@ -1,6 +1,10 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
-import {_resetRateLimitMemory, rateLimitAllow} from '~/lib/rate-limit.server';
+import {
+  _resetRateLimitMemory,
+  dailyCapAllow,
+  rateLimitAllow,
+} from '~/lib/rate-limit.server';
 
 /** Cache stub whose put resolves late, to model the non-atomic race. */
 function slowCaches() {
@@ -45,9 +49,25 @@ describe('rateLimitAllow (S-3)', () => {
     expect(results.filter(Boolean)).toHaveLength(3);
   });
 
-  it('fails closed when the cache throws', async () => {
+  it('keeps limiting from memory when the cache cannot be opened', async () => {
     vi.stubGlobal('caches', {open: async () => Promise.reject(new Error('down'))});
-    expect(await rateLimitAllow(req(), 'k')).toBe(false);
+    const results = [];
+    for (let i = 0; i < 4; i++) results.push(await rateLimitAllow(req(), 'k', {limit: 3}));
+    // Review 2026-11-21: a cache outage must not block every form site-wide,
+    // and must not let everything through either.
+    expect(results).toEqual([true, true, true, false]);
+  });
+
+  it('keeps limiting from memory when cache reads and writes throw', async () => {
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: async () => Promise.reject(new Error('read down')),
+        put: async () => Promise.reject(new Error('write down')),
+      }),
+    });
+    const results = [];
+    for (let i = 0; i < 4; i++) results.push(await rateLimitAllow(req(), 'k', {limit: 3}));
+    expect(results).toEqual([true, true, true, false]);
   });
 
   it('ignores X-Forwarded-For and denies without oxygen-buyer-ip', async () => {
@@ -56,14 +76,14 @@ describe('rateLimitAllow (S-3)', () => {
 
   it('enforces a daily cap across IPs', async () => {
     const results = [];
-    for (let i = 0; i < 5; i++) {
-      results.push(
-        await rateLimitAllow(req({'oxygen-buyer-ip': `10.0.0.${i}`}), 'k', {
-          limit: 5,
-          dailyCap: 3,
-        }),
-      );
-    }
+    for (let i = 0; i < 5; i++) results.push(await dailyCapAllow('k', 3));
     expect(results).toEqual([true, true, true, false, false]);
+  });
+
+  it('per-IP checks do not use up the daily cap', async () => {
+    for (let i = 0; i < 10; i++) {
+      await rateLimitAllow(req({'oxygen-buyer-ip': `10.0.1.${i}`}), 'k', {limit: 5});
+    }
+    expect(await dailyCapAllow('k', 1)).toBe(true);
   });
 });
