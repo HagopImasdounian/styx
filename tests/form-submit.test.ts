@@ -25,7 +25,7 @@ beforeEach(() => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (_url: string, init: RequestInit) => {
-      sent.push(JSON.parse(String(init.body)));
+      sent.push(JSON.parse(String(init.body)) as Sent);
       return new Response('{}', {status: 200});
     }),
   );
