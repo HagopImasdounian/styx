@@ -343,21 +343,10 @@ export function parseAsCurrency(value: number, locale: I18nLocale) {
 }
 
 /**
- * Validates that a url is local
- * @param url
- * @returns `true` if local `false`if external domain
+ * True only for a same-origin absolute path: a single "/" not followed by
+ * "/" or "\\". `//host` and `/\\host` are scheme-relative to browsers, so
+ * they are rejected (audit S-7), as are full URLs and bare relative paths.
  */
 export function isLocalPath(url: string) {
-  try {
-    // We don't want to redirect cross domain,
-    // doing so could create fishing vulnerability
-    // If `new URL()` succeeds, it's a fully qualified
-    // url which is cross domain. If it fails, it's just
-    // a path, which will be the current domain.
-    new URL(url);
-  } catch (e) {
-    return true;
-  }
-
-  return false;
+  return /^\/(?![/\\])/.test(url);
 }

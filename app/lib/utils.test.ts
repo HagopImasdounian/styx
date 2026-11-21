@@ -37,12 +37,14 @@ describe('validateLocale', () => {
 describe('isLocalPath', () => {
   it('returns true for relative paths', () => {
     expect(isLocalPath('/products/cuban-link')).toBe(true);
-    expect(isLocalPath('collections/all')).toBe(true);
   });
 
   it('returns false for fully-qualified cross-domain URLs', () => {
     expect(isLocalPath('https://evil.example.com/phish')).toBe(false);
     expect(isLocalPath('http://styxgold.com/products/x')).toBe(false);
+    expect(isLocalPath('//evil.example')).toBe(false);
+    expect(isLocalPath('/\\evil.example')).toBe(false);
+    expect(isLocalPath('collections/all')).toBe(false);
   });
 });
 
